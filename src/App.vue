@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { listaJuegos } from './data/juegos.js'
 import { db } from './firebase.js'
+import { obtenerTiendas, obtenerOfertas, urlOferta } from './services/cheapshark.js'
 import {
   collection,
   addDoc,
@@ -269,6 +270,72 @@ onMounted(() => {
 onUnmounted(() => {
   if (desuscribirResenas) desuscribirResenas()
 })
+// --- MÓDULO DE OFERTAS PC EN VIVO (CHEAPSHARK API) ---
+const tiendasAPI = ref([])
+const ofertasAPI = ref([])
+const cargandoOfertas = ref(false)
+const errorOfertas = ref('')
+const busquedaOferta = ref('')
+const tiendaOferta = ref('')
+const precioMaxOferta = ref('50')
+const ordenOferta = ref('DealRating')
+
+const mapaTiendas = computed(() => {
+  const mapa = {}
+  for (const tienda of tiendasAPI.value) {
+    mapa[tienda.storeID] = tienda.storeName
+  }
+  return mapa
+})
+
+const buscarOfertas = async () => {
+  cargandoOfertas.value = true
+  errorOfertas.value = ''
+  try {
+    ofertasAPI.value = await obtenerOfertas({
+      titulo: busquedaOferta.value,
+      storeID: tiendaOferta.value,
+      upperPrice: precioMaxOferta.value,
+      sortBy: ordenOferta.value,
+      pageSize: 18
+    })
+  } catch (error) {
+    console.error('Error CheapShark:', error)
+    errorOfertas.value = error.message || 'No se pudieron cargar las ofertas en este momento.'
+  } finally {
+    cargandoOfertas.value = false
+  }
+}
+
+const cargarTiendasYOfertas = async () => {
+  cargandoOfertas.value = true
+  errorOfertas.value = ''
+  try {
+    if (tiendasAPI.value.length === 0) {
+      tiendasAPI.value = await obtenerTiendas()
+    }
+    await buscarOfertas()
+  } catch (error) {
+    console.error('Error inicializando CheapShark:', error)
+    errorOfertas.value = error.message || 'No se pudo conectar con CheapShark API.'
+    cargandoOfertas.value = false
+  }
+}
+
+const abrirOfertas = () => {
+  moduloActivo.value = 'ofertas'
+  if (ofertasAPI.value.length === 0 && !cargandoOfertas.value) {
+    cargarTiendasYOfertas()
+  }
+}
+
+const limpiarFiltrosOfertas = () => {
+  busquedaOferta.value = ''
+  tiendaOferta.value = ''
+  precioMaxOferta.value = '50'
+  ordenOferta.value = 'DealRating'
+  buscarOfertas()
+}
 </script>
 
 <template>
@@ -298,6 +365,9 @@ onUnmounted(() => {
         </button>
         <button :class="{ active: moduloActivo === 'comunidad' }" @click="moduloActivo = 'comunidad'">
           💬 Comunidad
+        </button>
+        <button :class="{ active: moduloActivo === 'ofertas' }" @click="abrirOfertas">
+          🔥 Ofertas PC
         </button>
         <button class="wishlist-btn" :class="{ active: moduloActivo === 'favoritos' }" @click="moduloActivo = 'favoritos'">
           ❤️ Favoritos <span class="badge">{{ favoritosIds.length }}</span>
@@ -698,7 +768,104 @@ onUnmounted(() => {
           </div>
         </div>
       </section>
+<!-- ================= MÓDULO 7: OFERTAS PC EN VIVO (CHEAPSHARK API) ================= -->
+      <section v-if="moduloActivo === 'ofertas'" class="fade-in">
+        <div class="section-header">
+          <h1>🔥 Ofertas PC en Tiempo Real</h1>
+          <p>
+            Consulta descuentos activos en tiendas oficiales de PC en dólares (USD)
+            <span class="cloud-badge">🌐 CheapShark API Activa</span>
+          </p>
+        </div>
 
+        <!-- Filtros de búsqueda hacia la API -->
+        <form class="offers-filter-bar" @submit.prevent="buscarOfertas">
+          <input
+            v-model="busquedaOferta"
+            type="text"
+            placeholder="🔍 Buscar juego en oferta (ej. Hollow Knight, Elden Ring, Witcher)..."
+            class="search-input"
+          />
+
+          <select v-model="tiendaOferta" class="select-input" @change="buscarOfertas">
+            <option value="">Tienda: Todas ({{ tiendasAPI.length }})</option>
+            <option v-for="t in tiendasAPI" :key="t.storeID" :value="t.storeID">
+              {{ t.storeName }}
+            </option>
+          </select>
+
+          <select v-model="precioMaxOferta" class="select-input" @change="buscarOfertas">
+            <option value="50">Precio máx: Sin límite</option>
+            <option value="5">Hasta $5 USD</option>
+            <option value="15">Hasta $15 USD</option>
+            <option value="30">Hasta $30 USD</option>
+          </select>
+
+          <select v-model="ordenOferta" class="select-input" @change="buscarOfertas">
+            <option value="DealRating">Orden: Mejor Oferta</option>
+            <option value="Savings">Orden: Mayor Descuento</option>
+            <option value="Price">Orden: Menor Precio</option>
+            <option value="Metacritic">Orden: Mejor Metacritic</option>
+          </select>
+
+          <div class="offers-btn-group">
+            <button type="submit" class="btn-primary" :disabled="cargandoOfertas">
+              {{ cargandoOfertas ? 'Buscando...' : 'Buscar' }}
+            </button>
+            <button type="button" class="btn-secondary" @click="limpiarFiltrosOfertas">
+              Limpiar
+            </button>
+          </div>
+        </form>
+
+        <!-- Alerta de error -->
+        <div v-if="errorOfertas" class="error-banner">{{ errorOfertas }}</div>
+
+        <!-- Estado de carga -->
+        <div v-if="cargandoOfertas" class="review-card">
+          <p>Consultando descuentos en vivo desde CheapShark API...</p>
+        </div>
+
+        <!-- Sin resultados -->
+        <div v-else-if="ofertasAPI.length === 0 && !errorOfertas" class="review-card">
+          <p>No se encontraron ofertas con esos filtros. Prueba con otro título o amplía el precio máximo.</p>
+        </div>
+
+        <!-- Resultados en tarjetas -->
+        <div v-else class="games-grid">
+          <article v-for="oferta in ofertasAPI" :key="oferta.dealID" class="game-card">
+            <div class="card-img-wrapper">
+              <img :src="oferta.thumb" :alt="oferta.title" loading="lazy" />
+              <span class="deal-discount">-{{ Math.round(Number(oferta.savings)) }}%</span>
+            </div>
+            <div class="card-body">
+              <span class="card-genre">
+                🛒 {{ mapaTiendas[oferta.storeID] || 'Tienda PC' }}
+                <span v-if="Number(oferta.metacriticScore) > 0">
+                  • Metacritic {{ oferta.metacriticScore }}
+                </span>
+              </span>
+              <h3>{{ oferta.title }}</h3>
+
+              <div class="deal-prices">
+                <span class="deal-old-price">${{ oferta.normalPrice }}</span>
+                <span class="deal-sale-price">${{ oferta.salePrice }} USD</span>
+              </div>
+
+              <div class="card-footer">
+                <a
+                  :href="urlOferta(oferta.dealID)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-primary btn-sm deal-link"
+                >
+                  Ver Oferta Oficial ↗
+                </a>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
     </main>
 
     <!-- FOOTER -->
@@ -1480,5 +1647,62 @@ body {
 .btn-delete:hover {
   border-color: #ef4444;
   color: #f87171;
+}
+/* MÓDULO OFERTAS PC (CHEAPSHARK API) */
+.offers-filter-bar {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr auto;
+  gap: 0.85rem;
+  margin-bottom: 1.8rem;
+  align-items: center;
+}
+
+.offers-btn-group {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.deal-discount {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: #22c55e;
+  color: #052e16;
+  padding: 0.2rem 0.6rem;
+  border-radius: 6px;
+  font-size: 0.85rem;
+  font-weight: 800;
+}
+
+.deal-prices {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  margin: 0.4rem 0;
+}
+
+.deal-old-price {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  font-size: 0.9rem;
+}
+
+.deal-sale-price {
+  color: var(--accent);
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+
+.deal-link {
+  text-decoration: none;
+  display: inline-block;
+  text-align: center;
+  width: 100%;
+}
+
+@media (max-width: 980px) {
+  .offers-filter-bar {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
